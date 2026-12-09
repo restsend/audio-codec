@@ -127,6 +127,19 @@ struct G722Band {
     quantizer_step_size: i32,
 }
 
+fn initial_bands() -> [G722Band; 2] {
+    // G.722 DELAYL and DELAYH reset the linear step sizes to 32 and 8.
+    [32, 8].map(|step| G722Band {
+        log_scale_factor: step,
+        ..G722Band::default()
+    })
+}
+
+fn transmit_subband(sum: i32) -> i32 {
+    // G.722 section 5.2.1 (LOWT/HIGHT) limits the result after scaling.
+    (sum >> 14).clamp(-16384, 16383)
+}
+
 #[inline(always)]
 fn saturate(amp: i32) -> i32 {
     amp.clamp(i16::MIN as i32, i16::MAX as i32)
@@ -266,21 +279,15 @@ impl G722Encoder {
 
     /// Creates an encoder with specified bitrate and options
     pub fn with_options(rate: Bitrate, eight_k: bool, packed: bool) -> Self {
-        let mut encoder = Self {
+        Self {
             packed,
             eight_k,
             bits_per_sample: rate.bits_per_sample(),
             x: [0; 24],
-            band: [G722Band::default(), G722Band::default()],
+            band: initial_bands(),
             out_buffer: 0,
             out_bits: 0,
-        };
-
-        // Initialize band states with correct starting values
-        encoder.band[0].log_scale_factor = 32 << 2; // Initial det value for lower band
-        encoder.band[1].log_scale_factor = 8 << 2; // Initial det value for upper band
-
-        encoder
+        }
     }
 
     /// Encode 16-bit PCM samples into G.722 format
@@ -387,8 +394,8 @@ impl G722Encoder {
                 sumeven += self.x[23] * QMF_FILTER_COEFS[0];
 
                 // Scale filter outputs to get low and high bands
-                let xlow = (sumeven + sumodd) >> 14;
-                let xhigh = (sumeven - sumodd) >> 14;
+                let xlow = transmit_subband(sumeven + sumodd);
+                let xhigh = transmit_subband(sumeven - sumodd);
 
                 // 16kHz mode - encode both bands
                 let ilow = self.encode_low_band(xlow, false);
@@ -429,8 +436,8 @@ impl G722Encoder {
                 sumeven += self.x[21] * QMF_FILTER_COEFS[1];
                 sumeven += self.x[23] * QMF_FILTER_COEFS[0];
 
-                let xlow = (sumeven + sumodd) >> 14;
-                let xhigh = (sumeven - sumodd) >> 14;
+                let xlow = transmit_subband(sumeven + sumodd);
+                let xhigh = transmit_subband(sumeven - sumodd);
                 let ilow = self.encode_low_band(xlow, false);
                 let ihigh = self.encode_high_band(xhigh);
                 let code = (ihigh << 6 | ilow) >> (8 - self.bits_per_sample);
@@ -569,7 +576,7 @@ impl G722Decoder {
             eight_k,
             bits_per_sample: rate.bits_per_sample(),
             x: Default::default(),
-            band: Default::default(),
+            band: initial_bands(),
             in_buffer: 0,
             in_bits: 0,
             #[cfg(feature = "plc")]
